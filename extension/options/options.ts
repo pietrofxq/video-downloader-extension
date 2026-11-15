@@ -1,4 +1,4 @@
-import { log } from '../lib/log.js';
+import { getStoredLogLevel, log, setStoredLogLevel } from '../lib/log.js';
 import { MSG } from '../lib/messages.js';
 import {
   DEFAULT_SETTINGS,
@@ -224,6 +224,13 @@ function wireBlockList(): void {
   });
 }
 
+function wireTroubleshooting(): void {
+  const box = $<HTMLInputElement>('debug-logging');
+  box?.addEventListener('change', () => {
+    void setStoredLogLevel(box.checked ? 'debug' : 'info').then(showSavedToast);
+  });
+}
+
 function wireData(): void {
   $('clear-captured')?.addEventListener('click', () => {
     chrome.runtime
@@ -235,8 +242,13 @@ function wireData(): void {
   $('reset-settings')?.addEventListener('click', () => {
     if (!confirm('Reset all settings to their defaults?')) return;
     // setSettings merges over current; DEFAULT_SETTINGS covers every key,
-    // so this overwrites the lot. Also drop the sticky last-picked quality.
+    // so this overwrites the lot. Also drop the sticky last-picked quality
+    // and the debug-logging flag, which live outside the settings blob.
     void setLastQualityHeight(null);
+    void setStoredLogLevel('info').then(() => {
+      const box = $<HTMLInputElement>('debug-logging');
+      if (box) box.checked = false;
+    });
     void persist({ ...DEFAULT_SETTINGS }).then(renderAll);
   });
 }
@@ -253,10 +265,13 @@ function wireData(): void {
     }
   }
   settings = await getSettings();
+  const debugBox = $<HTMLInputElement>('debug-logging');
+  if (debugBox) debugBox.checked = (await getStoredLogLevel()) === 'debug';
   renderAll();
   wireDownloads();
   wireTemplates();
   wireAdapters();
   wireBlockList();
+  wireTroubleshooting();
   wireData();
 })();

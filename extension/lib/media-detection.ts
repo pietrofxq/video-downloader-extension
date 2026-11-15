@@ -87,6 +87,20 @@ function classifyGoogleVideoUrl(u: URL): DetectionKind | null {
   return KINDS.DASH;
 }
 
+// Some CDNs serve seek-preview thumbnails from ".mp4" paths with a query
+// that switches the output to images (gtflixtv: `1.mp4?method=timeline&f=jpg`).
+// A URL whose query explicitly requests an image format is not downloadable
+// video, whatever the path extension claims.
+const IMAGE_FORMAT_PARAMS = ['f', 'format'] as const;
+const IMAGE_FORMATS: ReadonlySet<string> = new Set(['jpg', 'jpeg', 'png', 'webp', 'avif', 'gif']);
+
+function declaresImageOutput(u: URL): boolean {
+  return IMAGE_FORMAT_PARAMS.some((p) => {
+    const v = u.searchParams.get(p);
+    return v !== null && IMAGE_FORMATS.has(v.toLowerCase());
+  });
+}
+
 export function classifyUrl(url: string, contentType?: string): DetectionKind | null {
   try {
     const u = new URL(url);
@@ -94,7 +108,7 @@ export function classifyUrl(url: string, contentType?: string): DetectionKind | 
     if (yt !== null) return yt;
     const ext = getPathExtension(u.pathname);
     const byExt = EXT_KIND.get(ext);
-    if (byExt) return byExt;
+    if (byExt) return declaresImageOutput(u) ? null : byExt;
   } catch {
     // fall through to content-type
   }

@@ -1,6 +1,6 @@
 import { MSG } from '../lib/messages.js';
 import { classifyUrl } from '../lib/media-detection.js';
-import { uint8ArrayToBase64 } from '../lib/base64.js';
+import { fetchAsProxyReply, type ProxyFetchRequest } from '../lib/proxy-fetch.js';
 
 // Runs at document_start in every http(s) frame. Guard against frames whose
 // protocol slipped past the manifest match (data:, blob:, javascript:).
@@ -82,9 +82,9 @@ if (/^https?:$/.test(location.protocol)) {
   chrome.runtime.onMessage.addListener(
     (msg: unknown, _sender, sendResponse: (response: unknown) => void) => {
       if (!msg || typeof msg !== 'object') return false;
-      const m = msg as { type?: string; payload?: ProxyFetchArgs };
+      const m = msg as { type?: string; payload?: ProxyFetchRequest };
       if (m.type !== MSG.PROXY_FETCH) return false;
-      handleProxyFetch(m.payload ?? ({} as ProxyFetchArgs))
+      handleProxyFetch(m.payload ?? ({} as ProxyFetchRequest))
         .then(sendResponse)
         .catch((err: unknown) =>
           sendResponse({
@@ -110,85 +110,15 @@ if (/^https?:$/.test(location.protocol)) {
   }
 }
 
-interface ProxyFetchArgs {
-  url: string;
-  headers?: Record<string, string>;
-  responseType: 'text' | 'arrayBuffer';
-}
-
-interface ProxyFetchReply {
-  ok: boolean;
-  status?: number;
-  error?: string;
-  body?: string;
-  /**
-   * Selected response headers passed back to the caller. We only forward
-   * fields the downloader actually consumes — `Content-Length` and
-   * `Content-Range` for v0.11.3's chunked Range path. Anything else
-   * would bloat the runtime message and risk hitting the size cap we're
-   * trying to dodge.
-   */
-  contentLength?: number;
-  contentRange?: string;
-}
-
-async function handleProxyFetch({
-  url,
-  headers,
-  responseType,
-}: ProxyFetchArgs): Promise<ProxyFetchReply> {
-  if (typeof url !== 'string') return { ok: false, error: 'missing url', status: 0 };
-  // credentials: 'same-origin' (the default for content-script fetches) is
-  // required here. Content scripts in MV3 enforce the page's CORS rules —
-  // an `include` credentials mode against a cross-origin URL whose server
-  // sends `Access-Control-Allow-Origin: *` is rejected as a TypeError.
-  // Hotmart's CDN sends `*`, and its auth is URL-based (hdntl token), so
-  // omitting cookies costs nothing. Adapters that need cookies for cross-
-  // origin segment fetches will need a more invasive path (declarativeNet-
-  // Request, or fetching from the top frame).
-  const res = await fetch(url, {
-    credentials: 'same-origin',
-    headers: headers ?? {},
-    redirect: 'follow',
-  });
-  if (!res.ok) {
-    // Capture the first slice of the response body for diagnostics —
-    // signed-URL CDNs (googlevideo, Akamai) sometimes embed a reason
-    // code in the body even when the status is bare 403. Cap at 512
-    // bytes; we don't want to ship a megabyte error doc back across
-    // the message bus.
-    let bodyHint = '';
-    try {
-      const text = await res.text();
-      bodyHint = text.slice(0, 512);
-    } catch {
-      // ignore — body might be already consumed or unreadable
-    }
-    return {
-      ok: false,
-      status: res.status,
-      error: bodyHint ? `fetch ${res.status}: ${bodyHint}` : `fetch ${res.status}`,
-    };
-  }
-  const contentLengthRaw = res.headers.get('content-length');
-  const contentLength = contentLengthRaw ? Number(contentLengthRaw) : undefined;
-  const contentRange = res.headers.get('content-range') ?? undefined;
-  if (responseType === 'arrayBuffer') {
-    const buf = await res.arrayBuffer();
-    return {
-      ok: true,
-      status: res.status,
-      body: uint8ArrayToBase64(new Uint8Array(buf)),
-      ...(Number.isFinite(contentLength) ? { contentLength: contentLength as number } : {}),
-      ...(contentRange ? { contentRange } : {}),
-    };
-  }
-  const text = await res.text();
-  return {
-    ok: true,
-    status: res.status,
-    body: text,
-    ...(Number.isFinite(contentLength) ? { contentLength: contentLength as number } : {}),
-    ...(contentRange ? { contentRange } : {}),
-  };
+// credentials: 'same-origin' (the default for content-script fetches) is
+// required here. Content scripts in MV3 enforce the page's CORS rules —
+// an `include` credentials mode against a cross-origin URL whose server
+// sends `Access-Control-Allow-Origin: *` is rejected as a TypeError.
+// Hotmart's CDN sends `*`, and its auth is URL-based (hdntl token), so
+// omitting cookies costs nothing. CDNs that send no CORS headers at all
+// make this fetch throw outright — the offscreen document detects the
+// resulting status-0 reply and retries from the extension context
+// (offscreen/fetch-fallback.ts), which host permissions exempt from CORS.
+function handleProxyFetch(args: ProxyFetchRequest): Promise<unknown> {
+  return fetchAsProxyReply(args, { credentials: 'same-origin', logTag: 'frame' });
 }

@@ -2,7 +2,14 @@ import { MSG, parseExtensionMessage } from '../lib/messages.js';
 import { log, redactUrl } from '../lib/log.js';
 import { UnsupportedFormatError } from '../lib/errors.js';
 import { downloadAdaptive } from './adaptive.js';
-import { downloadHlsAsTs, type DownloadResult } from './downloader.js';
+import {
+  downloadHlsAsTs,
+  type DownloadResult,
+  type ProxyFetch,
+  type ProxyFetchPayload,
+  type ProxyFetchReply,
+} from './downloader.js';
+import { withDirectFetchFallback } from './fetch-fallback.js';
 import { downloadProgressive } from './progressive.js';
 import { OpfsWorkspace } from './storage.js';
 import type { DownloadOutcome, DownloadRequest } from '../lib/types.ts';
@@ -85,22 +92,17 @@ chrome.runtime.onMessage.addListener(
   },
 );
 
-interface ProxyFetchReply {
-  ok: boolean;
-  status?: number;
-  body?: string;
-  error?: string;
-}
-
 async function handleDownload(req: DownloadRequest): Promise<DownloadOutcome> {
-  const proxyFetch = (payload: object): Promise<ProxyFetchReply> =>
+  const viaFrame: ProxyFetch = (payload: ProxyFetchPayload) =>
     chrome.runtime
       .sendMessage({ type: MSG.PROXY_FETCH, payload })
       .then((r) => r as ProxyFetchReply)
       .catch((err: unknown) => ({
         ok: false,
+        status: 0,
         error: errorString(err),
       }));
+  const proxyFetch = withDirectFetchFallback(viaFrame);
 
   const onProgress = (progress: { stage: string; current: number; total: number }): void => {
     chrome.runtime
