@@ -31,6 +31,16 @@ describe('classifyUrl', () => {
     expect(classifyUrl('https://x.com/')).toBeNull();
   });
 
+  it('rejects video-extension URLs whose query requests image output', () => {
+    // gtflixtv-style seek-preview sprite: .mp4 path, JPEG frames out.
+    expect(
+      classifyUrl('https://cdn77-image.x.com/5/7905/1.mp4?n=300&s=5&method=timeline&f=jpg&w=176'),
+    ).toBeNull();
+    expect(classifyUrl('https://x.com/v.mp4?format=WEBP')).toBeNull();
+    // A non-image format value must not trip the guard.
+    expect(classifyUrl('https://x.com/v.mp4?f=mp4')).toBe(KINDS.PROGRESSIVE);
+  });
+
   it('uses Content-Type fallback when extension is missing', () => {
     expect(classifyUrl('https://x.com/play', 'application/vnd.apple.mpegurl')).toBe(KINDS.HLS);
     expect(classifyUrl('https://x.com/play', 'application/dash+xml')).toBe(KINDS.DASH);
