@@ -43,10 +43,12 @@ export function redactUrl<T extends string | undefined | null>(input: T): T {
   return (mutated ? url.toString() : input) as T;
 }
 
-type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 const LEVELS: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
 
-let cachedLevel: number = LEVELS.info;
+const DEFAULT_LEVEL: LogLevel = 'info';
+
+let cachedLevel: number = LEVELS[DEFAULT_LEVEL];
 
 async function refreshLevel(): Promise<void> {
   try {
@@ -110,3 +112,26 @@ export const log = {
   warn: (...a: unknown[]) => emit('warn', ...a),
   error: (...a: unknown[]) => emit('error', ...a),
 };
+
+// The options page's "Debug logging" toggle reads/writes the same
+// `logLevel` key every context's logger already watches via
+// chrome.storage.onChanged — flipping it here takes effect everywhere.
+
+export async function getStoredLogLevel(): Promise<LogLevel> {
+  try {
+    const { logLevel } = await chrome.storage.local.get('logLevel');
+    if (typeof logLevel === 'string' && logLevel in LEVELS) return logLevel as LogLevel;
+  } catch {
+    // fall through to default
+  }
+  return DEFAULT_LEVEL;
+}
+
+export async function setStoredLogLevel(level: LogLevel): Promise<void> {
+  cachedLevel = LEVELS[level];
+  try {
+    await chrome.storage.local.set({ logLevel: level });
+  } catch {
+    // storage unavailable — the local cachedLevel update still applies
+  }
+}

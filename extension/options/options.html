@@ -76,6 +76,21 @@
       </section>
 
       <section class="card">
+        <h2>Troubleshooting</h2>
+        <label class="toggle-row">
+          <input type="checkbox" id="debug-logging" />
+          <span>Debug logging</span>
+        </label>
+        <p class="hint">
+          Logs every step of detection and download (per-request status, sizes, timings, fallback
+          decisions) so a failing download can be diagnosed. Signed tokens in URLs are always
+          redacted. Where to look: the video page's DevTools console (F12) for in-page fetches, and
+          <code>chrome://extensions</code> &rarr; Video Downloader &rarr; "service worker" /
+          "offscreen.html" under <em>Inspect views</em> for the pipeline consoles.
+        </p>
+      </section>
+
+      <section class="card">
         <h2>Data</h2>
         <div class="field">
           <button type="button" id="clear-captured" class="btn btn-warn">
