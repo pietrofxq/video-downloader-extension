@@ -1004,6 +1004,21 @@ async function handleStartDownload(payload: {
     ...(entry.discoverySource ? { discoverySource: entry.discoverySource } : {}),
   };
 
+  // Header values can carry bearer credentials (Authorization) — log the
+  // names only.
+  log.debug('[sw] start download', {
+    requestId,
+    mediaId,
+    kind: downloadKind,
+    adapterId: entry.adapterId,
+    tabId: entryTabId,
+    frameId: entry.frameId ?? 0,
+    variantUrl: finalVariantUrl,
+    headerNames: entry.headers ? Object.keys(entry.headers) : [],
+    pairedAudio: Boolean(resolvedPairedAudioUrl),
+    discoverySource: entry.discoverySource,
+  });
+
   // Slim snapshot of the parent entry + picked variant for the popup's
   // cross-tab "Active downloads" rows. Lets an orphan row (a download
   // whose source-tab entry isn't in this popup's view) still show
@@ -1164,6 +1179,12 @@ async function handleProxyFetch({
 }: ProxyFetchPayload): Promise<unknown> {
   // Forward to the content script in the target frame. Its fetch goes out
   // with the page's Origin/Referer + cookies, which signed-URL CDNs check.
+  log.debug('[sw] proxy fetch → frame', {
+    tabId,
+    frameId: typeof frameId === 'number' ? frameId : 0,
+    responseType,
+    url,
+  });
   try {
     const reply = await chrome.tabs.sendMessage(
       tabId,
@@ -1172,10 +1193,15 @@ async function handleProxyFetch({
     );
     return reply;
   } catch (err) {
-    // Frame may have closed / navigated away. Surface as an explicit error.
+    // Frame may have closed / navigated away. status 0 marks this as a
+    // network-level failure so the offscreen's direct-fetch fallback can
+    // still try the URL from the extension context.
+    const message = err instanceof Error ? err.message : String(err);
+    log.debug('[sw] proxy fetch frame unreachable', { tabId, frameId, url, error: message });
     return {
       ok: false,
-      error: `proxy unreachable: ${err instanceof Error ? err.message : String(err)}`,
+      status: 0,
+      error: `proxy unreachable: ${message}`,
     };
   }
 }

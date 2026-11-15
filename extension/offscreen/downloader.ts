@@ -10,6 +10,7 @@ import {
   UnsupportedFormatError,
 } from '../lib/errors.js';
 import { log, redactUrl } from '../lib/log.js';
+import type { ProxyFetchReply } from '../lib/proxy-fetch.js';
 import { urlExpiresAt } from '../lib/url-expiry.js';
 import { ivFromSequence, toUint8, importAesKey, decryptSegment } from './hls-decrypt.js';
 import { remuxTsToMp4ToOpfs, type RemuxSegmentSource } from './remux.js';
@@ -28,16 +29,7 @@ export interface ProxyFetchPayload {
   responseType: 'text' | 'arrayBuffer';
 }
 
-export interface ProxyFetchReply {
-  ok: boolean;
-  status?: number;
-  body?: string;
-  error?: string;
-  /** Response Content-Length when the server provided one. */
-  contentLength?: number;
-  /** Response Content-Range when the request was a Range query. */
-  contentRange?: string;
-}
+export type { ProxyFetchReply };
 
 export type ProxyFetch = (payload: ProxyFetchPayload) => Promise<ProxyFetchReply>;
 
@@ -158,6 +150,11 @@ export async function downloadHlsAsTs(
     throw new ManifestParseError('Variant playlist contained no segments.');
   }
   const total = segments.length;
+  log.debug('[downloader] playlist parsed', {
+    variantUrl,
+    segments: total,
+    encrypted: segments.filter((s) => s.encrypted).length,
+  });
   // Unified progress accounting. Phases contribute weighted units into a
   // single grand total so the bar advances 0→100% across fetch +
   // decrypt + remux instead of resetting at each stage boundary.
@@ -485,6 +482,13 @@ async function proxyFetchWithRetry(
     signal?.throwIfAborted();
     lastReply = await proxyFetch(payload);
     if (lastReply.ok) return lastReply;
+    log.debug('[downloader] fetch attempt failed', {
+      url: payload.url,
+      attempt: attempt + 1,
+      status: lastReply.status ?? 0,
+      error: lastReply.error,
+      retryable: isRetryableReply(lastReply),
+    });
     if (!isRetryableReply(lastReply)) return lastReply;
     attempt += 1;
     if (attempt >= MAX_FETCH_ATTEMPTS) break;
