@@ -13,6 +13,8 @@ import { log, redactUrl } from '../lib/log.js';
 import type { ProxyFetchReply } from '../lib/proxy-fetch.js';
 import { urlExpiresAt } from '../lib/url-expiry.js';
 import { ivFromSequence, toUint8, importAesKey, decryptSegment } from './hls-decrypt.js';
+import { sniffSegment, textExcerpt } from './hls-container.js';
+import { combineFmp4, fileSource } from './mp4-combine.js';
 import { remuxTsToMp4ToOpfs, type RemuxSegmentSource } from './remux.js';
 import { getSettings } from '../lib/settings.js';
 import { OpfsWorkspace } from './storage.js';
@@ -88,6 +90,20 @@ export function computeUnifiedProgress(
   return { current, total: fetchTotal + decryptTotal + remuxTotal };
 }
 
+interface ByteRange {
+  offset: number;
+  length: number;
+}
+
+/** `#EXT-X-MAP` — the fMP4 initialization section a segment depends on. */
+interface SegmentMap {
+  url: string;
+  byterange: ByteRange | null;
+  /** Set when an AES-128 `#EXT-X-KEY` precedes the map tag. */
+  keyUrl: string;
+  iv: Uint8Array | null;
+}
+
 interface ParsedSegment {
   url: string;
   sequence: number;
@@ -95,6 +111,10 @@ interface ParsedSegment {
   encrypted: boolean;
   keyUrl: string;
   iv: Uint8Array | null;
+  /** `#EXT-X-BYTERANGE` — the segment is a slice of the resource at `url`. */
+  byterange: ByteRange | null;
+  /** Present on fMP4 / CMAF playlists; absent for MPEG-TS. */
+  map: SegmentMap | null;
 }
 
 export interface ParsedMediaPlaylist {
@@ -131,34 +151,48 @@ export async function downloadHlsAsTs(
 
   // 1. Fetch + parse the chosen variant playlist. Single-pass parser does
   //    #EXTM3U validation, master detection, and segment extraction.
-  const playlistText = await fetchText(proxyFetch, {
-    tabId,
-    frameId,
-    url: variantUrl,
-    headers,
-    signal,
-  });
-  signal?.throwIfAborted();
-  const { isMaster, segments } = parsePlaylist(playlistText, variantUrl);
+  async function loadPlaylist(url: string): Promise<ParsedSegment[]> {
+    const text = await fetchText(proxyFetch, { tabId, frameId, url, headers, signal });
+    signal?.throwIfAborted();
+    const parsed = parsePlaylist(text, url);
+    if (parsed.isMaster) {
+      throw new UnsupportedFormatError(
+        'Expected a media playlist (variant) but got a master. Pick a quality and retry.',
+      );
+    }
+    if (parsed.segments.length === 0) {
+      throw new ManifestParseError('Variant playlist contained no segments.');
+    }
+    return parsed.segments;
+  }
 
-  if (isMaster) {
-    throw new UnsupportedFormatError(
-      'Expected a media playlist (variant) but got a master. Pick a quality and retry.',
-    );
+  const segments = await loadPlaylist(variantUrl);
+  const videoIsFmp4 = segments.some((s) => s.map);
+  // A separate audio rendition can only be merged on the fMP4 path (the
+  // two-track combiner is ISO-BMFF only). For MPEG-TS video it is left
+  // out, as it always has been.
+  const audioSegments =
+    req.pairedAudioUrl && videoIsFmp4 ? await loadPlaylist(req.pairedAudioUrl) : null;
+  const audioIsFmp4 = audioSegments?.some((s) => s.map) ?? false;
+  if (audioSegments && !audioIsFmp4) {
+    log.warn('[downloader] audio rendition is not fMP4 — saving video without it', {
+      audioUrl: redactUrl(req.pairedAudioUrl),
+    });
   }
-  if (segments.length === 0) {
-    throw new ManifestParseError('Variant playlist contained no segments.');
-  }
-  const total = segments.length;
+  const audio = audioSegments && audioIsFmp4 ? audioSegments : null;
+
+  const total = segments.length + (audio?.length ?? 0);
   log.debug('[downloader] playlist parsed', {
     variantUrl,
-    segments: total,
+    container: videoIsFmp4 ? 'fmp4' : 'ts',
+    segments: segments.length,
+    audioSegments: audio?.length ?? 0,
     encrypted: segments.filter((s) => s.encrypted).length,
   });
   // Unified progress accounting. Phases contribute weighted units into a
   // single grand total so the bar advances 0→100% across fetch +
   // decrypt + remux instead of resetting at each stage boundary.
-  const hasEncrypted = segments.some((s) => s.encrypted);
+  const hasEncrypted = [...segments, ...(audio ?? [])].some((s) => s.encrypted);
   let fetchedCount = 0;
   let decryptedCount = 0;
   let remuxedCount = 0;
@@ -201,6 +235,40 @@ export async function downloadHlsAsTs(
     return cryptoKey;
   }
 
+  async function fetchInit(list: ParsedSegment[]): Promise<Uint8Array> {
+    const maps = new Map<string, SegmentMap>();
+    for (const s of list) {
+      if (s.map) maps.set(mapKey(s.map), s.map);
+    }
+    if (maps.size > 1 || list.some((s) => !s.map)) {
+      // Each init section starts a new, independently-described movie
+      // (ad breaks, codec switches). Concatenating them produces a file
+      // most players stop reading at the first boundary.
+      throw new UnsupportedFormatError(
+        'This fMP4 stream switches its initialization section mid-playlist, which is not supported.',
+      );
+    }
+    const map = [...maps.values()][0];
+    const raw = await fetchArrayBuffer(proxyFetch, {
+      tabId,
+      frameId,
+      url: map.url,
+      headers,
+      signal,
+      byterange: map.byterange,
+    });
+    if (!map.keyUrl) return raw;
+    const cryptoKey = await getCryptoKey(map.keyUrl);
+    if (!cryptoKey) throw new DecryptionError('fMP4 init section has no resolvable key URL');
+    try {
+      return await decryptSegment(raw, cryptoKey, map.iv ?? ivFromSequence(list[0].sequence));
+    } catch (err) {
+      throw new DecryptionError(
+        `decrypt failed for the fMP4 init section: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
   // 3. Fetch + decrypt segments with bounded concurrency. Each task
   //    stages its decrypted bytes to OPFS at the segment's playlist
   //    index — only one segment lives in JS heap per worker at a time.
@@ -209,85 +277,161 @@ export async function downloadHlsAsTs(
   //    is user-configurable (Settings → parallel segment downloads).
   const concurrency = (await getSettings()).concurrency;
   const workspace = await OpfsWorkspace.open(requestId);
+  // The audio rendition's segments get their own directory so both lists
+  // can use plain playlist indexes.
+  const audioWorkspace = audio ? await OpfsWorkspace.open(`${requestId}-audio`) : null;
+  const disposeAll = async (): Promise<void> => {
+    await workspace.dispose();
+    await audioWorkspace?.dispose();
+  };
   let succeeded = false;
   try {
     let fetched = 0;
     let decrypted = 0;
-    const tasks = segments.map((seg, idx) => async (): Promise<void> => {
-      signal?.throwIfAborted();
-      const cipher = await fetchArrayBuffer(proxyFetch, {
-        tabId,
-        frameId,
-        url: seg.url,
-        headers,
-        signal,
-      });
-      signal?.throwIfAborted();
-      fetched += 1;
-      fetchedCount = fetched;
-      emit('fetch', fetched, total);
+    const stageTasks = (
+      list: ParsedSegment[],
+      ws: OpfsWorkspace,
+      expectFmp4: boolean,
+    ): Array<() => Promise<void>> =>
+      list.map((seg, idx) => async (): Promise<void> => {
+        signal?.throwIfAborted();
+        const cipher = await fetchArrayBuffer(proxyFetch, {
+          tabId,
+          frameId,
+          url: seg.url,
+          headers,
+          signal,
+          byterange: seg.byterange,
+        });
+        signal?.throwIfAborted();
+        fetched += 1;
+        fetchedCount = fetched;
+        emit('fetch', fetched, total);
 
-      let bytes: Uint8Array;
-      if (!seg.encrypted) {
-        bytes = cipher;
-      } else {
-        const cryptoKey = await getCryptoKey(seg.keyUrl);
-        if (!cryptoKey) {
-          // Encrypted segment with no resolvable key URL is a manifest defect.
-          throw new DecryptionError(
-            `segment ${seg.sequence} is marked encrypted but has no resolvable key URL`,
-          );
+        let bytes: Uint8Array;
+        if (!seg.encrypted) {
+          bytes = cipher;
+        } else {
+          const cryptoKey = await getCryptoKey(seg.keyUrl);
+          if (!cryptoKey) {
+            // Encrypted segment with no resolvable key URL is a manifest defect.
+            throw new DecryptionError(
+              `segment ${seg.sequence} is marked encrypted but has no resolvable key URL`,
+            );
+          }
+          const iv = seg.iv ?? ivFromSequence(seg.sequence);
+          try {
+            bytes = await decryptSegment(cipher, cryptoKey, iv);
+          } catch (err) {
+            throw new DecryptionError(
+              `decrypt failed for segment ${seg.sequence}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+          decrypted += 1;
+          decryptedCount = decrypted;
+          emit('decrypt', decrypted, total);
         }
-        const iv = seg.iv ?? ivFromSequence(seg.sequence);
-        try {
-          bytes = await decryptSegment(cipher, cryptoKey, iv);
-        } catch (err) {
-          throw new DecryptionError(
-            `decrypt failed for segment ${seg.sequence}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-        decrypted += 1;
-        decryptedCount = decrypted;
-        emit('decrypt', decrypted, total);
-      }
-      await workspace.writeSegment(idx, bytes);
-    });
+        // Checking the first segment is enough to catch a whole-stream
+        // mismatch early, before the rest of the download is wasted.
+        if (idx === 0) assertSegmentContainer(bytes, expectFmp4);
+        await ws.writeSegment(idx, bytes);
+      });
+
+    const tasks = [
+      ...stageTasks(segments, workspace, videoIsFmp4),
+      ...(audio && audioWorkspace ? stageTasks(audio, audioWorkspace, true) : []),
+    ];
+    const videoInit = videoIsFmp4 ? await fetchInit(segments) : null;
+    const audioInit = audio ? await fetchInit(audio) : null;
 
     await runWithConcurrency(tasks, concurrency, undefined, signal);
     signal?.throwIfAborted();
 
-    // 4. Stream segments back from OPFS into mux.js. RemuxSegmentSource
-    //    yields one decrypted segment at a time so the array of bytes is
-    //    never held in memory all at once. Per-segment push + flush is
-    //    mux.js's intended VOD pattern (single concatenation produces a
-    //    wrong-tfdt giant moof — see AGENTS.md §8a).
     // Make sure fetch/decrypt counters are saturated before remux starts
     // so the unified bar can never visually regress when the stage flips.
     fetchedCount = total;
     if (hasEncrypted) decryptedCount = total;
-    emit('remux', 0, segments.length);
-    const segmentSource: RemuxSegmentSource = {
-      count: segments.length,
-      async getSegment(index) {
-        const bytes = await workspace.readSegment(index);
-        return { bytes, duration: segments[index].duration };
-      },
-    };
-    // 4b. Stream the remux output straight to an OPFS file. The whole
-    //     MP4 is never materialized in JS heap — only the small init
-    //     segment + per-moof headers stay in memory long enough to be
-    //     patched + written back. The downloader returns a File-backed
-    //     Blob URL; chrome.downloads.download reads from OPFS directly.
-    const outputHandle = await workspace.createOutputFile(OUTPUT_FILE_NAME);
-    const { bytes: outputBytes } = await remuxTsToMp4ToOpfs(
-      segmentSource,
-      outputHandle,
-      ({ done, totalSegs }) => {
-        remuxedCount = done;
-        emit('remux', done, totalSegs);
-      },
-      signal,
-    );
+    emit('remux', 0, total);
+
+    let outputBytes: number;
+    if (videoInit) {
+      // 4 (fMP4). The segments are already movie fragments: the init
+      //    section followed by every segment in order is a valid
+      //    fragmented MP4, so no transmux is needed.
+      const concat = async (
+        name: string,
+        init: Uint8Array,
+        list: ParsedSegment[],
+        ws: OpfsWorkspace,
+      ): Promise<number> => {
+        const handle = await workspace.createOutputFile(name);
+        const writable = await handle.createWritable({ keepExistingData: false });
+        let written = init.byteLength;
+        try {
+          await writable.write(init as Uint8Array<ArrayBuffer>);
+          for (let i = 0; i < list.length; i += 1) {
+            signal?.throwIfAborted();
+            const bytes = await ws.readSegment(i);
+            await writable.write(bytes as Uint8Array<ArrayBuffer>);
+            written += bytes.byteLength;
+            await ws.removeSegment(i);
+            remuxedCount += 1;
+            emit('remux', remuxedCount, total);
+          }
+        } catch (err) {
+          await writable.abort().catch(() => {});
+          throw err;
+        }
+        await writable.close();
+        return written;
+      };
+
+      if (audio && audioInit && audioWorkspace) {
+        await concat(VIDEO_STAGE_FILE, videoInit, segments, workspace);
+        await concat(AUDIO_STAGE_FILE, audioInit, audio, audioWorkspace);
+        const outputHandle = await workspace.createOutputFile(OUTPUT_FILE_NAME);
+        const combined = await combineFmp4(
+          fileSource(await workspace.getOutputFile(VIDEO_STAGE_FILE)),
+          fileSource(await workspace.getOutputFile(AUDIO_STAGE_FILE)),
+          outputHandle,
+          undefined,
+          signal,
+        );
+        outputBytes = combined.bytes;
+      } else {
+        outputBytes = await concat(OUTPUT_FILE_NAME, videoInit, segments, workspace);
+      }
+    } else {
+      // 4 (MPEG-TS). Stream segments back from OPFS into mux.js.
+      //    RemuxSegmentSource yields one decrypted segment at a time so
+      //    the array of bytes is never held in memory all at once.
+      //    Per-segment push + flush is mux.js's intended VOD pattern
+      //    (single concatenation produces a wrong-tfdt giant moof — see
+      //    AGENTS.md §8a).
+      const segmentSource: RemuxSegmentSource = {
+        count: segments.length,
+        async getSegment(index) {
+          const bytes = await workspace.readSegment(index);
+          return { bytes, duration: segments[index].duration };
+        },
+      };
+      // 4b. Stream the remux output straight to an OPFS file. The whole
+      //     MP4 is never materialized in JS heap — only the small init
+      //     segment + per-moof headers stay in memory long enough to be
+      //     patched + written back. The downloader returns a File-backed
+      //     Blob URL; chrome.downloads.download reads from OPFS directly.
+      const outputHandle = await workspace.createOutputFile(OUTPUT_FILE_NAME);
+      const remuxed = await remuxTsToMp4ToOpfs(
+        segmentSource,
+        outputHandle,
+        ({ done, totalSegs }) => {
+          remuxedCount = done;
+          emit('remux', done, totalSegs);
+        },
+        signal,
+      );
+      outputBytes = remuxed.bytes;
+    }
     signal?.throwIfAborted();
 
     // 5. Make a Blob URL for the SW to hand to chrome.downloads.download.
@@ -305,18 +449,43 @@ export async function downloadHlsAsTs(
       },
       // Workspace stays alive until REVOKE_BLOB arrives so chrome.downloads
       // can read the OPFS-backed Blob URL without races.
-      cleanup: () => workspace.dispose(),
+      cleanup: disposeAll,
     };
   } finally {
     // On error / abort we still own the workspace cleanup. Success path
     // hands ownership to the caller via `cleanup` above.
     if (!succeeded) {
-      await workspace.dispose();
+      await disposeAll();
     }
   }
 }
 
 const OUTPUT_FILE_NAME = 'out.mp4';
+const VIDEO_STAGE_FILE = 'video.in';
+const AUDIO_STAGE_FILE = 'audio.in';
+
+function mapKey(map: SegmentMap): string {
+  return map.byterange ? `${map.url}@${map.byterange.offset}+${map.byterange.length}` : map.url;
+}
+
+// Exported for the test suite.
+export function assertSegmentContainer(bytes: Uint8Array, expectFmp4: boolean): void {
+  const found = sniffSegment(bytes);
+  if (found === 'text') {
+    // Deliberately a plain Error: the popup shows its message verbatim,
+    // and the excerpt is the whole diagnostic value.
+    throw new Error(
+      `The server sent text instead of video data ("${textExcerpt(bytes)}"). ` +
+        'It is probably rejecting the request — reload the page, start playback, and try again.',
+    );
+  }
+  if (expectFmp4) return;
+  if (found === 'fmp4-init' || found === 'fmp4-media') {
+    throw new UnsupportedFormatError(
+      'Segments are fragmented MP4 but the playlist declares no #EXT-X-MAP init section.',
+    );
+  }
+}
 
 // ---------- helpers ----------
 
@@ -366,6 +535,13 @@ export function parsePlaylist(text: unknown, baseUrl: string): ParsedMediaPlayli
   }
   const segs = Array.isArray(m.segments) ? m.segments : [];
   const startSeq = typeof m.mediaSequence === 'number' ? m.mediaSequence : 0;
+  const resolve = (uri: string): string => {
+    try {
+      return new URL(uri, baseUrl).toString();
+    } catch {
+      return uri;
+    }
+  };
   const segments: ParsedSegment[] = segs.map((seg, i) => {
     let url: string;
     try {
@@ -401,7 +577,22 @@ export function parsePlaylist(text: unknown, baseUrl: string): ParsedMediaPlayli
         keyUrl = key.uri;
       }
     }
+    const rawMap = seg.map;
+    let map: SegmentMap | null = null;
+    if (rawMap?.uri) {
+      const mapKeyInfo = rawMap.key;
+      const mapEncrypted =
+        typeof mapKeyInfo?.method === 'string' && mapKeyInfo.method.toUpperCase() === 'AES-128';
+      map = {
+        url: resolve(rawMap.uri),
+        byterange: toByteRange(rawMap.byterange),
+        keyUrl: mapEncrypted && mapKeyInfo?.uri ? resolve(mapKeyInfo.uri) : '',
+        iv: mapEncrypted ? toUint8(mapKeyInfo?.iv) : null,
+      };
+    }
     return {
+      byterange: toByteRange(seg.byterange),
+      map,
       url,
       // mediaSequence + array index per RFC 8216 §6.2.2. m3u8-parser's
       // seg.timeline is the discontinuity counter (always 0 on continuous
@@ -419,12 +610,19 @@ export function parsePlaylist(text: unknown, baseUrl: string): ParsedMediaPlayli
   return { isMaster: false, segments };
 }
 
+function toByteRange(raw: { offset?: number; length?: number } | undefined): ByteRange | null {
+  if (!raw || typeof raw.length !== 'number' || raw.length <= 0) return null;
+  return { offset: typeof raw.offset === 'number' ? raw.offset : 0, length: raw.length };
+}
+
 interface FetchArgs {
   tabId: number;
   frameId: number;
   url: string;
   headers?: Record<string, string>;
   signal?: AbortSignal;
+  /** Fetch only this slice of the resource (`#EXT-X-BYTERANGE`). */
+  byterange?: ByteRange | null;
 }
 
 // Retry budget for transient segment / key failures. 5 total attempts
@@ -517,18 +715,26 @@ async function fetchText(
 
 async function fetchArrayBuffer(
   proxyFetch: ProxyFetch,
-  { tabId, frameId, url, headers, signal }: FetchArgs,
+  { tabId, frameId, url, headers, signal, byterange }: FetchArgs,
 ): Promise<Uint8Array> {
+  const requestHeaders = byterange
+    ? { ...headers, Range: `bytes=${byterange.offset}-${byterange.offset + byterange.length - 1}` }
+    : headers;
   const reply = await proxyFetchWithRetry(
     proxyFetch,
-    { tabId, frameId, url, headers, responseType: 'arrayBuffer' },
+    { tabId, frameId, url, headers: requestHeaders, responseType: 'arrayBuffer' },
     signal,
   );
   if (!reply?.ok) throwFromReply(reply, url);
   if (typeof reply.body !== 'string') {
     throw new Error(`proxy fetch for ${url} returned non-string base64 body`);
   }
-  return base64ToUint8Array(reply.body);
+  const bytes = base64ToUint8Array(reply.body);
+  // A server that ignores Range answers 200 with the whole resource.
+  if (byterange && reply.status !== 206 && bytes.length > byterange.length) {
+    return bytes.subarray(byterange.offset, byterange.offset + byterange.length);
+  }
+  return bytes;
 }
 
 function throwFromReply(reply: ProxyFetchReply | undefined, url: string): never {

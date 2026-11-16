@@ -104,4 +104,24 @@ audio.m3u8
     const r = parseManifest(MEDIA, 'https://x.com/media.m3u8');
     expect(r.alternates).toEqual([]);
   });
+
+  it('pairs each variant with the default rendition of its AUDIO group', () => {
+    const text = `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="en",DEFAULT=NO,URI="audio/en.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="pt",DEFAULT=YES,URI="audio/pt.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="muxed",NAME="main",DEFAULT=YES
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO="aud"
+video/hi.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="muxed"
+video/mid.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=500000
+video/lo.m3u8
+`;
+    const r = parseManifest(text, 'https://cdn.example.com/v/master.m3u8');
+    expect(r.variants.map((v) => v.pairedAudioUrl)).toEqual([
+      'https://cdn.example.com/v/audio/pt.m3u8',
+      undefined,
+      undefined,
+    ]);
+  });
 });

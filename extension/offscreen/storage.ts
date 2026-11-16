@@ -73,6 +73,16 @@ export class OpfsWorkspace {
     return new Uint8Array(await file.arrayBuffer());
   }
 
+  /** Drop a staged segment once it has been copied into the output. */
+  async removeSegment(index: number): Promise<void> {
+    this.assertOpen();
+    try {
+      await this.dir.removeEntry(this.segmentName(index));
+    } catch {
+      // already gone
+    }
+  }
+
   /**
    * Create (truncating any prior file) an output file in this workspace.
    * Returns the handle. Caller uses `openOutputWritable` to stream bytes

@@ -706,14 +706,15 @@ Landed so far (incremental fixes from field reports):
 Goal: make the HLS claim accurate before calling the extension broadly usable. Parked behind v0.11 so YouTube support ships first; the muxer module v0.11 introduces also lights up the alt-audio + fMP4 work below.
 
 - [ ] Support HLS alternate-audio renditions. When a master playlist declares `EXT-X-MEDIA TYPE=AUDIO` separate from the video variant, fetch the default/chosen audio rendition alongside the video, transmux both, and combine them into one MP4.
+  - [x] fMP4 video + fMP4 audio: the variant's default rendition rides along as `pairedAudioUrl` and is merged with `combineFmp4`
+  - [ ] MPEG-TS video with a separate audio rendition (still saved without the audio)
 - [ ] Surface audio rendition choice in the popup only when multiple meaningful audio tracks exist; otherwise choose the manifest default.
 - [ ] Handle `EXT-X-DISCONTINUITY`:
   - reset timestamp expectations where required
   - preserve correct `tfdt` continuity in the emitted MP4
   - add discontinuity fixtures
-- [ ] Decide and implement the `EXT-X-MAP`/CMAF path:
-  - either support fMP4 HLS by concatenating/remuxing init+media fragments correctly
-  - or detect it early and show a clear `UnsupportedFormatError`
+- [x] Decide and implement the `EXT-X-MAP`/CMAF path: fMP4 HLS is supported by writing the init section followed by the media fragments, with no transmux. `EXT-X-BYTERANGE` (single-file playlists) is honoured on both the fMP4 and TS paths. A playlist that switches init sections mid-stream is rejected with `UnsupportedFormatError`.
+- [x] Sniff the first segment's bytes: a text body served in place of media (CDN rejection answered with 200) fails immediately with an excerpt, and fMP4 fragments with no declared init section get a typed error instead of mux.js's "no init segment".
 - [ ] Verify AES-128 key rotation across segments; cache by key URL but respect per-segment key changes and IVs.
 - [ ] Detect live/event playlists and either:
   - snapshot only the current VOD-like segment window with a clear label
