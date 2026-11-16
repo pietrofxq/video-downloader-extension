@@ -1,4 +1,4 @@
-import { Parser } from 'm3u8-parser';
+import { Parser, type M3u8Rendition } from 'm3u8-parser';
 import type { HlsAlternate, HlsVariant, ParsedHlsManifest } from './types.ts';
 
 function resolveUri(uri: string | undefined, baseUrl: string): string {
@@ -46,6 +46,20 @@ function collectAlternates(
   return out;
 }
 
+// The audio rendition a video-only variant plays with: the default one in
+// its AUDIO group, when that rendition lives in its own playlist. A
+// rendition without a URI means the audio is muxed into the variant.
+function pairedAudioUrlFor(
+  audioGroups: Record<string, Record<string, M3u8Rendition>> | undefined,
+  groupId: string | undefined,
+  baseUrl: string,
+): string | undefined {
+  const renditions = groupId ? Object.values(audioGroups?.[groupId] ?? {}) : [];
+  const chosen =
+    renditions.find((r) => r.default) ?? renditions.find((r) => r.autoselect) ?? renditions[0];
+  return chosen?.uri ? resolveUri(chosen.uri, baseUrl) : undefined;
+}
+
 export function parseManifest(text: string, baseUrl: string): ParsedHlsManifest {
   // Reject anything that isn't an HLS manifest up front. m3u8-parser silently
   // returns empty success on DASH/HTML/garbage input, which would mislabel
@@ -65,11 +79,13 @@ export function parseManifest(text: string, baseUrl: string): ParsedHlsManifest 
       .map((pl) => {
         const attrs = pl.attributes ?? {};
         const res = attrs.RESOLUTION;
+        const pairedAudioUrl = pairedAudioUrlFor(m.mediaGroups?.AUDIO, attrs.AUDIO, baseUrl);
         return {
           url: resolveUri(pl.uri, baseUrl),
           bandwidth: typeof attrs.BANDWIDTH === 'number' ? attrs.BANDWIDTH : 0,
           resolution: res && res.width && res.height ? `${res.width}x${res.height}` : null,
           codecs: typeof attrs.CODECS === 'string' ? attrs.CODECS : null,
+          ...(pairedAudioUrl ? { pairedAudioUrl } : {}),
         };
       })
       .sort((a, b) => b.bandwidth - a.bandwidth);

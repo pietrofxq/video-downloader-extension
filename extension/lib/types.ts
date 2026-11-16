@@ -94,8 +94,9 @@ export interface HlsVariant {
   /**
    * Companion audio stream URL for adaptive video-only variants
    * (YouTube adaptiveFormats). The downloader fetches both and muxes
-   * into a single MP4. Unset for progressive variants (audio already
-   * embedded) and HLS variants (audio is in the same TS segments).
+   * into a single MP4. For HLS this is the playlist of the variant's
+   * default `EXT-X-MEDIA TYPE=AUDIO` rendition. Unset when the audio is
+   * already muxed into the stream.
    */
   pairedAudioUrl?: string;
   /**
