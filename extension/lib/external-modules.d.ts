@@ -9,11 +9,18 @@ declare module 'm3u8-parser' {
     uri?: string;
     duration?: number;
     timeline?: number;
-    key?: {
-      method?: string;
+    key?: M3u8Key;
+    byterange?: { offset?: number; length?: number };
+    map?: {
       uri?: string;
-      iv?: Uint32Array;
+      byterange?: { offset?: number; length?: number };
+      key?: M3u8Key;
     };
+  }
+  export interface M3u8Key {
+    method?: string;
+    uri?: string;
+    iv?: Uint32Array;
   }
   export interface M3u8Playlist {
     uri?: string;
@@ -21,12 +28,14 @@ declare module 'm3u8-parser' {
       BANDWIDTH?: number;
       RESOLUTION?: { width?: number; height?: number };
       CODECS?: string;
+      AUDIO?: string;
     };
   }
   export interface M3u8Rendition {
     uri?: string;
     language?: string;
     default?: boolean;
+    autoselect?: boolean;
   }
   export interface M3u8Manifest {
     playlists?: M3u8Playlist[];

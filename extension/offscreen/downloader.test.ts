@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   PROGRESS_WEIGHTS,
+  assertSegmentContainer,
+  fetchArrayBuffer,
   computeUnifiedProgress,
   isRetryableReply,
   parsePlaylist,
@@ -371,5 +373,103 @@ describe('parsePlaylist — master vs media discrimination', () => {
     const { isMaster, segments } = parsePlaylist(text, BASE);
     expect(isMaster).toBe(true);
     expect(segments).toEqual([]);
+  });
+});
+
+describe('parsePlaylist — fMP4 (EXT-X-MAP) and byte ranges', () => {
+  it('attaches the init section to every segment', () => {
+    const text =
+      '#EXTM3U\n' +
+      '#EXT-X-VERSION:7\n' +
+      '#EXT-X-TARGETDURATION:4\n' +
+      '#EXT-X-MAP:URI="init.mp4"\n' +
+      '#EXTINF:4.0,\n' +
+      'seg-0.m4s\n' +
+      '#EXTINF:4.0,\n' +
+      'seg-1.m4s\n' +
+      '#EXT-X-ENDLIST\n';
+    const { segments } = parsePlaylist(text, BASE);
+    expect(segments).toHaveLength(2);
+    for (const seg of segments) {
+      expect(seg.map).toEqual({ url: `${BASE}init.mp4`, byterange: null, keyUrl: '', iv: null });
+      expect(seg.byterange).toBeNull();
+    }
+  });
+
+  it('resolves single-file byte ranges, including implicit offsets', () => {
+    const text =
+      '#EXTM3U\n' +
+      '#EXT-X-VERSION:7\n' +
+      '#EXT-X-TARGETDURATION:4\n' +
+      '#EXT-X-MAP:URI="main.mp4",BYTERANGE="800@0"\n' +
+      '#EXTINF:4.0,\n' +
+      '#EXT-X-BYTERANGE:1000@800\n' +
+      'main.mp4\n' +
+      '#EXTINF:4.0,\n' +
+      '#EXT-X-BYTERANGE:500\n' +
+      'main.mp4\n' +
+      '#EXT-X-ENDLIST\n';
+    const { segments } = parsePlaylist(text, BASE);
+    expect(segments[0].map?.byterange).toEqual({ offset: 0, length: 800 });
+    expect(segments[0].byterange).toEqual({ offset: 800, length: 1000 });
+    expect(segments[1].byterange).toEqual({ offset: 1800, length: 500 });
+  });
+
+  it('leaves MPEG-TS playlists without a map', () => {
+    const { segments } = parsePlaylist('#EXTM3U\n#EXTINF:6.0,\nseg.ts\n#EXT-X-ENDLIST\n', BASE);
+    expect(segments[0].map).toBeNull();
+  });
+});
+
+describe('fetchArrayBuffer — byte ranges', () => {
+  const b64 = (bytes: number[]): string => Buffer.from(bytes).toString('base64');
+
+  it('sends a Range header alongside the entry headers', async () => {
+    const proxyFetch = vi.fn<ProxyFetch>(async () => ({
+      ok: true,
+      status: 206,
+      body: b64([1, 2]),
+    }));
+    const bytes = await fetchArrayBuffer(proxyFetch, {
+      tabId: 1,
+      frameId: 0,
+      url: 'https://cdn.example.com/main.mp4',
+      headers: { 'X-Token': 't' },
+      byterange: { offset: 800, length: 2 },
+    });
+    expect(proxyFetch.mock.calls[0][0].headers).toEqual({ 'X-Token': 't', Range: 'bytes=800-801' });
+    expect([...bytes]).toEqual([1, 2]);
+  });
+
+  it('slices the body when the server ignores Range and returns everything', async () => {
+    const proxyFetch = vi.fn<ProxyFetch>(async () => ({
+      ok: true,
+      status: 200,
+      body: b64([0, 1, 2, 3, 4, 5]),
+    }));
+    const bytes = await fetchArrayBuffer(proxyFetch, {
+      tabId: 1,
+      frameId: 0,
+      url: 'https://cdn.example.com/main.mp4',
+      byterange: { offset: 2, length: 3 },
+    });
+    expect([...bytes]).toEqual([2, 3, 4]);
+  });
+});
+
+describe('assertSegmentContainer', () => {
+  const html = new TextEncoder().encode('<html><body>403 Forbidden</body></html>');
+  const moof = new Uint8Array([0, 0, 0, 16, 0x6d, 0x6f, 0x6f, 0x66, 0, 0, 0, 0, 0, 0, 0, 0]);
+
+  it('reports a text body with an excerpt, whatever container was expected', () => {
+    expect(() => assertSegmentContainer(html, false)).toThrow(
+      /text instead of video.*403 Forbidden/,
+    );
+    expect(() => assertSegmentContainer(html, true)).toThrow(/text instead of video/);
+  });
+
+  it('rejects fMP4 fragments when the playlist declared no init section', () => {
+    expect(() => assertSegmentContainer(moof, false)).toThrow(/EXT-X-MAP/);
+    expect(() => assertSegmentContainer(moof, true)).not.toThrow();
   });
 });
