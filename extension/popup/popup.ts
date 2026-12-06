@@ -47,10 +47,9 @@ if ($version) {
 
 $gear?.addEventListener('click', () => chrome.runtime.openOptionsPage?.());
 
-// Reset clears the SW-side tab state for the active tab. The SW pushes
-// the resulting empty STATE through the popup port, so the row list
-// blanks out and the badge clears. PageMeta is preserved on the SW
-// side, so any newly-detected videos still get titled correctly.
+// Reset clears the SW-side tab state for the active tab plus finished
+// downloads; in-progress downloads survive as orphan rows. PageMeta is
+// preserved on the SW side, so newly-detected videos still get titled.
 $reset?.addEventListener('click', async () => {
   const tabId = await activeTabId();
   if (tabId == null) return;
