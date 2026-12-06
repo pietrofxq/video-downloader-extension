@@ -1,6 +1,6 @@
 # ROADMAP
 
-Shippable milestones for the Video Downloader extension. Each version is independently demoable — at the end of a version you should be able to load the extension unpacked and *show something working*.
+Shippable milestones for Pietro's Any Video Downloader. Each version is independently demoable — at the end of a version you should be able to load the extension unpacked and *show something working*.
 
 The engine is **site-agnostic**: generic media detection runs everywhere, and a **site-adapter** layer adds richer metadata, auth handling, and naming for specific origins. **YouTube and Hotmart Club have dedicated adapters today.** Hotmart's needs (cross-origin iframe, signed `hdntl` token, AES-128 segments) drove a lot of the early design, but no site-specific code lives outside `extension/adapters/`. Adding another adapter (Vimeo, generic Video.js, Bunny CDN, etc.) is intentionally a small, well-scoped task — see v1.4.
 
@@ -95,7 +95,7 @@ UI layout (mirror Video DownloadHelper rows, one row per detected stream):
 
 ```
 ┌─────────────────────────────────────────────────┐
-│ Video Downloader                          ⚙     │
+│ Pietro's Any Video Downloader             ⚙     │
 ├─────────────────────────────────────────────────┤
 │ ▶ Porta de Entrada               [hotmart]      │
 │   Lição 3, Lição 4 e Lição 5                    │
@@ -119,7 +119,7 @@ UI layout (mirror Video DownloadHelper rows, one row per detected stream):
 Empty state:
 ```
 ┌─────────────────────────────────────────────────┐
-│ Video Downloader                          ⚙     │
+│ Pietro's Any Video Downloader             ⚙     │
 ├─────────────────────────────────────────────────┤
 │ No videos detected on this tab.                 │
 │                                                 │

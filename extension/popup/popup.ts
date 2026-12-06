@@ -5,6 +5,7 @@ import { MSG, parsePortMessageFromSW } from '../lib/messages.js';
 import { sanitizeFilename } from '../lib/sanitize-filename.js';
 import type { DownloadStage, DownloadState, MediaEntry } from '../lib/types.ts';
 import {
+  displayTier,
   formatAudioTrack,
   formatVariant,
   hasAudioTrackPicker,
@@ -14,7 +15,7 @@ import {
   pickDownloadVariantUrl,
   pickPreferredVariantUrl,
   qualityPickerState,
-  sortOrphansForDisplay,
+  sortRowsForDisplay,
 } from './popup-helpers.js';
 import {
   getLastQualityHeight,
@@ -46,11 +47,9 @@ if ($version) {
 
 $gear?.addEventListener('click', () => chrome.runtime.openOptionsPage?.());
 
-// Reset clears the SW-side tab state for the active tab. The SW pushes
-// the resulting empty STATE through the popup port, so the row list
-// blanks out and the badge clears. PageMeta is preserved on the SW
-// side, so any newly-detected videos still get titled correctly. Live
-// downloads are untouched and re-render as "Active downloads" rows.
+// Reset clears the SW-side tab state for the active tab plus finished
+// downloads; in-progress downloads survive as orphan rows. PageMeta is
+// preserved on the SW side, so newly-detected videos still get titled.
 $reset?.addEventListener('click', async () => {
   const tabId = await activeTabId();
   if (tabId == null) return;
@@ -544,40 +543,45 @@ function render(state: TabStateMsg | null | undefined): void {
   entriesById = new Map(rawEntries.map((e) => [e.id, e] as const));
   const visible = filterTopLevel(rawEntries);
 
-  // Cross-tab "Active downloads" section (v0.11.3). Any download state
-  // whose mediaId isn't backed by a visible entry on THIS tab gets
-  // surfaced here. Catches both downloads started from other tabs and
-  // downloads whose tab navigated away / cleared its entry list.
-  // The inline per-row progress UI (renderActionForDownload) still
-  // handles downloads whose mediaId IS visible — they're not duplicated.
-  const orphansRaw: DownloadState[] = [];
+  // Downloads whose mediaId isn't backed by an entry on THIS tab (started
+  // from another tab, or the tab navigated away) render as orphan rows.
+  // Downloads of visible entries show inline in the entry's own row.
+  const rows: DisplayRow[] = visible.map((entry) => ({
+    entry,
+    state: downloadsByMediaId.get(entry.id) ?? null,
+  }));
   for (const ds of downloadsByMediaId.values()) {
-    if (!entriesById.has(ds.mediaId)) orphansRaw.push(ds);
+    if (!entriesById.has(ds.mediaId)) rows.push({ entry: null, state: ds });
   }
-  // Group live downloads above finished ones (each newest-first).
-  const orphans = sortOrphansForDisplay(orphansRaw);
 
   const snap = captureFormState();
-  const orphanHtml = orphans.length > 0 ? renderOrphanSection(orphans) : '';
-  if (visible.length === 0 && orphans.length === 0) {
+  if (rows.length === 0) {
     $content.innerHTML = renderEmpty();
     armLoadingWatchdog(visible);
     return;
   }
-  $content.innerHTML = orphanHtml + visible.map(renderRow).join('');
+  const tiers: string[][] = [[], [], []];
+  for (const row of sortRowsForDisplay(rows, (r) => r.state)) {
+    tiers[displayTier(row.state)].push(
+      row.entry !== null ? renderRow(row.entry) : renderOrphanRow(row.state),
+    );
+  }
+  $content.innerHTML = tiers.map((html, i) => renderSection(SECTION_TITLES[i], html)).join('');
   restoreFormState(snap);
   // Re-drive any entry still stuck on "Loading…" (see armLoadingWatchdog).
   armLoadingWatchdog(visible);
 }
 
-function renderOrphanSection(orphans: DownloadState[]): string {
-  const rows = orphans.map(renderOrphanRow).join('');
-  return `
-    <div class="orphan-section">
-      <div class="orphan-section-title">Active downloads</div>
-      ${rows}
-    </div>
-  `;
+type DisplayRow =
+  | { entry: MediaEntry; state: DownloadState | null }
+  | { entry: null; state: DownloadState };
+
+const SECTION_TITLES = ['Active downloads', '', 'Saved'];
+
+function renderSection(title: string, rows: string[]): string {
+  if (rows.length === 0) return '';
+  const titleHtml = title ? `<div class="list-section-title">${title}</div>` : '';
+  return `<div class="list-section">${titleHtml}${rows.join('')}</div>`;
 }
 
 function renderOrphanRow(state: DownloadState): string {

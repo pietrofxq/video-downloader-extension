@@ -409,13 +409,12 @@ chrome.runtime.onMessage.addListener((rawMsg, sender, sendResponse) => {
     case MSG.RESET_TAB: {
       const tabId = msg.payload?.tabId;
       if (typeof tabId === 'number') {
-        // Drop this tab's entries plus every finished download across all
-        // tabs so saved rows in the cross-tab "Active downloads" section
-        // clear too. Live (queued / in-progress) downloads are left alone,
-        // including this tab's: with their entry gone they surface as
-        // orphan rows in that section, still cancellable, and the queue
-        // keeps draining. adapterMeta is preserved by clearTab so the
-        // next detection lands with the right title.
+        // Drop this tab's entries and every finished download across all
+        // tabs. In-progress and queued downloads (this tab's included) keep
+        // running: their run payload already carries frameId + headers, and
+        // the popup shows them as orphan rows once the entry is gone.
+        // adapterMeta is preserved by clearTab so the next detection lands
+        // with the right title.
         broadcastDownloadDismissed(clearFinishedDownloadStatesAllTabs());
         clearTab(tabId)
           .then(async () => {
@@ -1519,10 +1518,9 @@ function clearDownloadStatesForTab(tabId: number): Set<string> {
 }
 
 // Drop finished (saved / error / canceled) download states across ALL
-// tabs. Used by Reset and the options-page clear so the cross-tab
-// "Active downloads" section is wiped of completed rows; live (queued /
-// in-progress) downloads on any tab keep running and stay visible.
-// Returns the affected mediaIds.
+// tabs. Used by Reset and Clear-all to wipe completed rows from every
+// popup; in-progress / queued downloads keep running. Returns the
+// affected mediaIds.
 function clearFinishedDownloadStatesAllTabs(): Set<string> {
   const clearedMediaIds = new Set<string>();
   let mutated = false;

@@ -1,6 +1,6 @@
 # AGENTS.md — Notes for coding agents working on this repo
 
-This file briefs an LLM coding agent on the architecture, conventions, and gotchas of the Video Downloader extension. Read it before making changes.
+This file briefs an LLM coding agent on the architecture, conventions, and gotchas of Pietro's Any Video Downloader. Read it before making changes.
 
 ---
 

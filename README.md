@@ -1,4 +1,4 @@
-# Video Downloader
+# Pietro's Any Video Downloader
 
 A Chrome extension (Manifest V3) that finds the video playing on a page and saves it as a plain MP4 — no re-encoding, no external tools, nothing leaves your browser.
 
