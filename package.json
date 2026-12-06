@@ -24,16 +24,17 @@
     "@playwright/test": "^1.64.1",
     "@types/chrome": "^0.1.42",
     "@types/node": "^25.9.1",
-    "@vitest/web-worker": "^2.1.8",
+    "@vitest/web-worker": "^5.1.2",
     "cross-env": "^10.1.0",
-    "esbuild": "^0.24.0",
+    "esbuild": "^0.28.2",
     "eslint": "^9.16.0",
     "globals": "^15.13.0",
     "hls.js": "^1.7.4",
     "prettier": "^3.4.2",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.59.4",
-    "vitest": "^2.1.8"
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "m3u8-parser": "^7.2.0",
