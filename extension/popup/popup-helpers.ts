@@ -171,17 +171,33 @@ export function isActiveDownload(state: DownloadState): boolean {
   return ACTIVE_DOWNLOAD_STATUSES.has(state.status);
 }
 
+/** 0 = in progress, 1 = downloadable (not started, failed or canceled), 2 = saved. */
+export type DisplayTier = 0 | 1 | 2;
+
+export function displayTier(state: DownloadState | null | undefined): DisplayTier {
+  if (!state) return 1;
+  if (isActiveDownload(state)) return 0;
+  return state.status === 'saved' ? 2 : 1;
+}
+
 /**
- * Order the cross-tab "Active downloads" rows: in-progress ones
- * (queued / pending / progress) first, then terminal ones
- * (saved / error / canceled), each newest-first. Groups the live
- * downloads at the top instead of interleaving them with finished rows
- * by raw start time.
+ * Order popup rows (this tab's entries and other tabs' downloads alike) by
+ * tier: in progress first (running before queued), then downloadable, then
+ * saved. Within a tier, rows with a download come newest-first; rows without
+ * one keep their input order after them.
  */
-export function sortOrphansForDisplay(orphans: readonly DownloadState[]): DownloadState[] {
-  return orphans.slice().sort((a, b) => {
-    const rank = (isActiveDownload(a) ? 0 : 1) - (isActiveDownload(b) ? 0 : 1);
-    if (rank !== 0) return rank;
+export function sortRowsForDisplay<T>(
+  rows: readonly T[],
+  stateOf: (row: T) => DownloadState | null | undefined,
+): T[] {
+  return rows.slice().sort((ra, rb) => {
+    const a = stateOf(ra);
+    const b = stateOf(rb);
+    const tier = displayTier(a) - displayTier(b);
+    if (tier !== 0) return tier;
+    if (!a || !b) return (a ? 0 : 1) - (b ? 0 : 1);
+    const queued = (a.status === 'queued' ? 1 : 0) - (b.status === 'queued' ? 1 : 0);
+    if (queued !== 0) return queued;
     return b.startedAt - a.startedAt;
   });
 }

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 
 import {
+  displayTier,
   filterDownloadableVariants,
   formatAudioTrack,
   formatVariant,
@@ -13,7 +14,7 @@ import {
   pickDownloadVariantUrl,
   pickPreferredVariantUrl,
   qualityPickerState,
-  sortOrphansForDisplay,
+  sortRowsForDisplay,
 } from './popup-helpers.js';
 import type { AudioTrack, DownloadState, HlsVariant, MediaEntry } from '../lib/types.ts';
 
@@ -493,28 +494,59 @@ describe('pickPreferredVariantUrl', () => {
   });
 });
 
-// ---------- sortOrphansForDisplay ----------
+// ---------- sortRowsForDisplay ----------
 
-describe('sortOrphansForDisplay', () => {
-  it('groups active downloads above finished ones, each newest-first', () => {
-    const list = [
-      downloadState({ mediaId: 'saved-old', status: 'saved', startedAt: 10 }),
-      downloadState({ mediaId: 'active-old', status: 'progress', startedAt: 20 }),
-      downloadState({ mediaId: 'saved-new', status: 'error', startedAt: 40 }),
-      downloadState({ mediaId: 'active-new', status: 'queued', startedAt: 30 }),
+describe('sortRowsForDisplay', () => {
+  type Row = { id: string; state: DownloadState | null };
+  const row = (id: string, over?: Partial<DownloadState>): Row => ({
+    id,
+    state: over ? downloadState({ mediaId: id, ...over }) : null,
+  });
+  const order = (rows: Row[]) => sortRowsForDisplay(rows, (r) => r.state).map((r) => r.id);
+
+  it('puts in-progress first, then downloadable, then saved', () => {
+    const rows = [
+      row('saved', { status: 'saved', startedAt: 50 }),
+      row('fresh'),
+      row('running', { status: 'progress', startedAt: 10 }),
+      row('failed', { status: 'error', startedAt: 40 }),
+      row('canceled', { status: 'canceled', startedAt: 30 }),
     ];
-    const order = sortOrphansForDisplay(list).map((s) => s.mediaId);
-    expect(order).toEqual(['active-new', 'active-old', 'saved-new', 'saved-old']);
+    expect(order(rows)).toEqual(['running', 'failed', 'canceled', 'fresh', 'saved']);
+  });
+
+  it('ranks running downloads above queued ones, each newest-first', () => {
+    const rows = [
+      row('queued-new', { status: 'queued', startedAt: 40 }),
+      row('running-old', { status: 'progress', startedAt: 10 }),
+      row('pending-new', { status: 'pending', startedAt: 30 }),
+      row('queued-old', { status: 'queued', startedAt: 20 }),
+    ];
+    expect(order(rows)).toEqual(['pending-new', 'running-old', 'queued-new', 'queued-old']);
+  });
+
+  it('orders saved rows newest-first and keeps rows without a download in input order', () => {
+    const rows = [
+      row('saved-old', { status: 'saved', startedAt: 10 }),
+      row('fresh-b'),
+      row('saved-new', { status: 'saved', startedAt: 20 }),
+      row('fresh-a'),
+    ];
+    expect(order(rows)).toEqual(['fresh-b', 'fresh-a', 'saved-new', 'saved-old']);
   });
 
   it('does not mutate the input array', () => {
-    const list = [
-      downloadState({ mediaId: 'a', status: 'saved', startedAt: 1 }),
-      downloadState({ mediaId: 'b', status: 'progress', startedAt: 2 }),
-    ];
-    const copy = [...list];
-    sortOrphansForDisplay(list);
-    expect(list).toEqual(copy);
+    const rows = [row('a', { status: 'saved', startedAt: 1 }), row('b', { status: 'progress' })];
+    const copy = [...rows];
+    order(rows);
+    expect(rows).toEqual(copy);
+  });
+
+  it('maps statuses to tiers', () => {
+    expect(displayTier(null)).toBe(1);
+    expect(displayTier(downloadState({ mediaId: 'a', status: 'queued' }))).toBe(0);
+    expect(displayTier(downloadState({ mediaId: 'a', status: 'error' }))).toBe(1);
+    expect(displayTier(downloadState({ mediaId: 'a', status: 'saved' }))).toBe(2);
   });
 
   it('treats pending/queued/progress as active and saved/error/canceled as terminal', () => {

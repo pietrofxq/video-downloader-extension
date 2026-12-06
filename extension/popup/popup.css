@@ -593,12 +593,16 @@ body {
    per-tab entry list and surfaces any download whose mediaId isn't
    visible in this tab's entries (other-tab downloads, or same-tab
    downloads where the entry got cleared on navigation). */
-.orphan-section {
-  border-bottom: 2px solid var(--hairline);
+/* Rows are grouped by tier: in progress, downloadable, saved. */
+.list-section {
   background: var(--row);
 }
 
-.orphan-section-title {
+.list-section + .list-section {
+  border-top: 2px solid var(--hairline);
+}
+
+.list-section-title {
   padding: 10px 16px 4px;
   font-size: 11px;
   font-weight: 600;
