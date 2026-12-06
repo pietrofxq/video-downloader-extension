@@ -1,4 +1,4 @@
-Prebuilt **Manifest V3** build of the Video Downloader extension for Chromium browsers (Chrome, Edge, Brave, …). Detects **HLS / DASH / progressive** video, with dedicated adapters for **YouTube** and **Hotmart Club**.
+Prebuilt **Manifest V3** build of Pietro's Any Video Downloader for Chromium browsers (Chrome, Edge, Brave, …). Detects **HLS / DASH / progressive** video, with dedicated adapters for **YouTube** and **Hotmart Club**.
 
 ## Install
 
